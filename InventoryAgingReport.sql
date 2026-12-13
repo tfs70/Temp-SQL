@@ -1894,27 +1894,41 @@ Set @SQLStr +=	' )
 
 		Set @SQLStr += '
 
-        CAST
-        (
-            (
-                ISNULL(IA.IssuedWeightedAge, 0)
-                +
+        CASE
+            WHEN ISNULL(IA.IssuedQty, 0) <= 0
+                 AND ISNULL(A.EndingInventory, 0) > 0
+                THEN
+                    CASE
+                        WHEN D.DocumentDate = LDM.LastDocumentDate
+                            THEN A.SleepDays + DATEDIFF(DAY, D.DocumentDate, @ToDate)
+                        ELSE A.SleepDays
+                    END
+            WHEN ISNULL(A.EndingInventory, 0) <= 0
+                 AND ISNULL(IA.IssuedQty, 0) > 0
+                THEN IA.IssuedSleepDays
+            ELSE
+                CAST
                 (
-                    CAST(ISNULL(A.EndingInventory, 0) AS DECIMAL(28, 6))
-                    *
-                    CAST(ISNULL(A.SleepDays, 0) AS DECIMAL(18, 6))
+                    (
+                        ISNULL(IA.IssuedWeightedAge, 0)
+                        +
+                        (
+                            CAST(ISNULL(A.EndingInventory, 0) AS DECIMAL(28, 6))
+                            *
+                            CAST(ISNULL(A.SleepDays, 0) AS DECIMAL(18, 6))
+                        )
+                    )
+                    /
+                    NULLIF
+                    (
+                        CAST(ISNULL(IA.IssuedQty, 0) AS DECIMAL(28, 6))
+                        +
+                        CAST(ISNULL(A.EndingInventory, 0) AS DECIMAL(28, 6)),
+                        0
+                    )
+                    AS DECIMAL(18, 2)
                 )
-            )
-            /
-            NULLIF
-            (
-                CAST(ISNULL(IA.IssuedQty, 0) AS DECIMAL(28, 6))
-                +
-                CAST(ISNULL(A.EndingInventory, 0) AS DECIMAL(28, 6)),
-                0
-            )
-            AS DECIMAL(18, 2)
-        ) AS CombinedDormancyDays,
+        END AS CombinedDormancyDays,
 
         0 AS IsSummary,
 
