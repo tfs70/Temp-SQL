@@ -2351,6 +2351,7 @@ SELECT
 							WHEN IsSummary = 1 THEN 1
 							ELSE 0
 						END,
+						CASE WHEN DocumentDateDisplay = N''مقادیر مانده قبلی'' THEN 0 ELSE 1 END,
 						DocumentDate
 					ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 				)
@@ -2373,6 +2374,7 @@ ORDER BY
         ELSE 0
     END,
 
+    CASE WHEN DocumentDateDisplay = N''مقادیر مانده قبلی'' THEN 0 ELSE 1 END,
     DocumentDate
 	
 	' +  @ltr;
