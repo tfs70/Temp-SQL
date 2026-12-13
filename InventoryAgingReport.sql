@@ -897,12 +897,17 @@ SET @HistoricalSQLStr = REPLACE
 );
 
 IF @FromDate IS NOT NULL
-    SET @HistoricalSQLStr = REPLACE
-    (
-        @HistoricalSQLStr,
-        ' >= ''' + CAST(@FromDate AS varchar(max)) + '''',
-        ''
-    );
+BEGIN
+    DECLARE @FromDateLiteral varchar(max) = CAST(@FromDate AS varchar(max));
+
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND IOH.OpeningDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND RH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND SRH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND PRH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND TH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND WDH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+    SET @HistoricalSQLStr = REPLACE(@HistoricalSQLStr, ' AND IAH.DocumentDate >= ''' + @FromDateLiteral + '''', '');
+END;
 
 SET @HistoricalSQLStr += '
 SELECT H.*
