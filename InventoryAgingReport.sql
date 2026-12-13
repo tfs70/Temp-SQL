@@ -21,9 +21,12 @@ CREATE OR ALTER PROCEDURE [dbo].[InventoryAgingReport]
 			@Lang char(2) = 'FA',
 			@WithPaging bit = null,
 			@Search nvarchar(100) = null,
-			@CarryForwardActualAge bit = 0
+			@CarryForwardActualAge int = 100
 As
 SET NOCOUNT ON
+
+IF @CarryForwardActualAge NOT IN (100, 200)
+    THROW 50001, 'Invalid CarryForwardActualAge value. Allowed values are 100 and 200.', 1;
 Declare 
 		@SQLStr nvarchar(max),
 		@HistoricalSQLStr nvarchar(max),
@@ -1147,7 +1150,7 @@ Set @SQLStr += '  )
         ) AS ReceiptLayerId,
 
 		CASE
-            WHEN @CarryForwardActualAge = 0
+            WHEN @CarryForwardActualAge = 20000
                  AND @FromDate IS NOT NULL
                  AND DocumentDate < @FromDate
                 THEN @FromDate
@@ -2403,7 +2406,7 @@ If (@WithPaging IS NOT NULL AND @WithPaging = 1)
 --SELECT @SQLStr;
 
 EXECUTE sp_executesql @SQLStr
-        ,N'@ToDate DATE, @FromDate DATE, @CarryForwardActualAge BIT',
+        ,N'@ToDate DATE, @FromDate DATE, @CarryForwardActualAge INT',
         @ToDate = @ToDate,
         @FromDate = @FromDate,
         @CarryForwardActualAge = @CarryForwardActualAge;
