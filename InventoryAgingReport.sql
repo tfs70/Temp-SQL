@@ -1007,6 +1007,27 @@ Set @SQLStr += ' )
             + ISNULL(WasteDisposalTotalAmount, 0) AS IssueQty
     FROM #HistoricalInventoryTransactions
 )
+, CTE_OpeningInventoryBalance AS
+(
+    SELECT
+        WarehouseId,
+        ProductId,
+        BatchNo,
+        EndUserFee,
+        ExpDate,
+        MfgDate,
+        SUM(ReceiptQty - IssueQty) AS OpeningInventory
+    FROM CTE_HistoricalInventoryLedger
+    WHERE @FromDate IS NOT NULL
+      AND DocumentDate < @FromDate
+    GROUP BY
+        WarehouseId,
+        ProductId,
+        BatchNo,
+        EndUserFee,
+        ExpDate,
+        MfgDate
+)
 
 , CTE_DailyMovementBase AS
 (
@@ -1049,63 +1070,65 @@ Set @SQLStr += '  )
 , CTE_DailyMovement AS
 (
     SELECT
-        DocumentDate,
-        WarehouseId,
-        ProductId,
-        BatchNo,
-        EndUserFee,
-        ExpDate,
-        MfgDate,
-
-		SumOpeningTotalAmount,
-        SumTransfredReceiptTotalAmount,
-        SumReceiptTotalAmount,
-        SumSaleReturnReceiptTotalAmount,
-        SumSaleReturnTotalAmount,
-        SumPositiveAdjustmentTotalAmount,
-        SumSaleTotalAmount,
-        SumPurchaseReturnTotalAmount,
-        SumNegativeAdjustmentTotalAmount,
-        SumTransfredTransferenceTotalAmount,
-        SumWasteDisposalTotalAmount,
-
-        ReceiptQty,
-        IssueQty,
-
-        ISNULL(
-            SUM(ReceiptQty - IssueQty)
+        D.DocumentDate,
+        D.WarehouseId,
+        D.ProductId,
+        D.BatchNo,
+        D.EndUserFee,
+        D.ExpDate,
+        D.MfgDate,
+        D.SumOpeningTotalAmount,
+        D.SumTransfredReceiptTotalAmount,
+        D.SumReceiptTotalAmount,
+        D.SumSaleReturnReceiptTotalAmount,
+        D.SumSaleReturnTotalAmount,
+        D.SumPositiveAdjustmentTotalAmount,
+        D.SumSaleTotalAmount,
+        D.SumPurchaseReturnTotalAmount,
+        D.SumNegativeAdjustmentTotalAmount,
+        D.SumTransfredTransferenceTotalAmount,
+        D.SumWasteDisposalTotalAmount,
+        D.ReceiptQty,
+        D.IssueQty,
+        ISNULL(O.OpeningInventory, 0)
+        +
+        ISNULL
+        (
+            SUM(D.ReceiptQty - D.IssueQty)
             OVER
             (
                 PARTITION BY
-                    WarehouseId,
-                    ProductId,
-                    BatchNo,
-                    EndUserFee,
-                    ExpDate,
-                    MfgDate
-                ORDER BY DocumentDate
+                    D.WarehouseId,
+                    D.ProductId,
+                    D.BatchNo,
+                    D.EndUserFee,
+                    D.ExpDate,
+                    D.MfgDate
+                ORDER BY D.DocumentDate
                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
             ),
             0
         ) AS PreviousInventory,
-
-		LAG(DocumentDate) OVER
-		(
-			PARTITION BY
-				WarehouseId,
-				ProductId,
-				BatchNo,
-				EndUserFee,
-				ExpDate,
-				MfgDate
-			ORDER BY DocumentDate
-		) AS PreviousDocumentDate
-
-    FROM CTE_DailyMovementBase 
-	
-	' + @Ltr;
-
-Set @SQLStr += ' )
+        LAG(D.DocumentDate) OVER
+        (
+            PARTITION BY
+                D.WarehouseId,
+                D.ProductId,
+                D.BatchNo,
+                D.EndUserFee,
+                D.ExpDate,
+                D.MfgDate
+            ORDER BY D.DocumentDate
+        ) AS PreviousDocumentDate
+    FROM CTE_DailyMovementBase D
+    LEFT JOIN CTE_OpeningInventoryBalance O
+        ON O.WarehouseId = D.WarehouseId
+        AND O.ProductId = D.ProductId
+        AND ISNULL(O.BatchNo, '''') = ISNULL(D.BatchNo, '''')
+        AND (O.EndUserFee = D.EndUserFee OR (O.EndUserFee IS NULL AND D.EndUserFee IS NULL))
+        AND (O.ExpDate = D.ExpDate OR (O.ExpDate IS NULL AND D.ExpDate IS NULL))
+        AND (O.MfgDate = D.MfgDate OR (O.MfgDate IS NULL AND D.MfgDate IS NULL))
+)
 
 , CTE_ReceiptLayers AS
 (
