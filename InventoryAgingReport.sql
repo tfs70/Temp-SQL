@@ -1150,7 +1150,7 @@ Set @SQLStr += '  )
         ) AS ReceiptLayerId,
 
 		CASE
-            WHEN @CarryForwardActualAge = 20000
+            WHEN @CarryForwardActualAge = 100
                  AND @FromDate IS NOT NULL
                  AND DocumentDate < @FromDate
                 THEN @FromDate
@@ -1682,7 +1682,7 @@ Set @SQLStr += ' )
                   (
                       DAY,
                       CASE
-                          WHEN @CarryForwardActualAge = 1 THEN R.ReceiptDate
+                          WHEN @CarryForwardActualAge = 200 THEN R.ReceiptDate
                           ELSE @FromDate
                       END,
                       @FromDate
