@@ -2004,7 +2004,7 @@ Set @SQLStr += ' )
         W.Name_FA AS WarehouseName,
         FORMAT(B.MfgDate, ''yyyy/MM/dd'', ''fa-IR'') AS MfgDateDisplay,
         FORMAT(B.ExpDate, ''yyyy/MM/dd'', ''fa-IR'') AS ExpDateDisplay,
-        N''مقادیر مانده قبلی'' AS DocumentDateDisplay,
+        FORMAT(@FromDate, ''yyyy/MM/dd'', ''fa-IR'') AS DocumentDateDisplay,
         NULL AS OutboundDormancyDays,
         B.PreviousInventorySleepDays AS RemainingInventoryAgeDays,
         B.PreviousInventorySleepDays AS CombinedDormancyDays,
@@ -2351,7 +2351,7 @@ SELECT
 							WHEN IsSummary = 1 THEN 1
 							ELSE 0
 						END,
-						CASE WHEN DocumentDateDisplay = N''مقادیر مانده قبلی'' THEN 0 ELSE 1 END,
+						CASE WHEN PreviousDaysBalance > 0 AND AllReceipt = 0 AND AllTransference = 0 AND DocumentDate = @FromDate THEN 0 ELSE 1 END,
 						DocumentDate
 					ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 				)
@@ -2374,7 +2374,7 @@ ORDER BY
         ELSE 0
     END,
 
-    CASE WHEN DocumentDateDisplay = N''مقادیر مانده قبلی'' THEN 0 ELSE 1 END,
+    CASE WHEN PreviousDaysBalance > 0 AND AllReceipt = 0 AND AllTransference = 0 AND DocumentDate = @FromDate THEN 0 ELSE 1 END,
     DocumentDate
 	
 	' +  @ltr;
