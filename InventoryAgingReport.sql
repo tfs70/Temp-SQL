@@ -904,7 +904,7 @@ IF @FromDate IS NOT NULL
     SET @HistoricalSQLStr = REPLACE
     (
         @HistoricalSQLStr,
-        ' >= ''' + CONVERT(varchar(10), @FromDate, 120) + '''',
+        ' >= ''' + CAST(@FromDate AS varchar(max)) + '''',
         ''
     );
 
@@ -916,9 +916,9 @@ INNER JOIN #InventoryAgingReportKeys K
     ON K.WarehouseId = H.WarehouseId
     AND K.ProductId = H.ProductId
     AND ISNULL(K.BatchNo, '''') = ISNULL(H.BatchNo, '''')
-    AND K.EndUserFee = H.EndUserFee
-    AND K.ExpDate = H.ExpDate
-    AND K.MfgDate = H.MfgDate;';
+    AND (K.EndUserFee = H.EndUserFee OR (K.EndUserFee IS NULL AND H.EndUserFee IS NULL))
+    AND (K.ExpDate = H.ExpDate OR (K.ExpDate IS NULL AND H.ExpDate IS NULL))
+    AND (K.MfgDate = H.MfgDate OR (K.MfgDate IS NULL AND H.MfgDate IS NULL));';
 
 EXEC sys.sp_executesql @HistoricalSQLStr;
 
@@ -1120,6 +1120,7 @@ Set @SQLStr += ' )
         ) AS ReceiptLayerId,
 
 		SourceDate AS ReceiptDate,
+        DocumentDate AS ReceiptDocumentDate,
 
         WarehouseId,
         ProductId,
@@ -1217,7 +1218,7 @@ Set @SQLStr += ' )
                 R.ExpDate,
                 R.MfgDate
             ORDER BY
-                R.ReceiptDate,
+                R.ReceiptDocumentDate,
                 R.ReceiptLayerId
             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
         ) - R.ReceiptQty + 1 AS ReceiptRangeStart,
@@ -1325,7 +1326,7 @@ Set @SQLStr += ' )
         AND R.MfgDate = I.MfgDate
         AND R.ReceiptRangeStart <= I.IssueRangeEnd
         AND R.ReceiptRangeEnd >= I.IssueRangeStart
-        AND R.ReceiptDate <= I.IssueDate
+        AND R.ReceiptDocumentDate <= I.IssueDate
 		
 		' + @Ltr;
 
@@ -1417,7 +1418,7 @@ Set @SQLStr +=	' )
         AND R.EndUserFee = D.EndUserFee
         AND R.ExpDate = D.ExpDate
         AND R.MfgDate = D.MfgDate
-        AND R.ReceiptDate <= D.DocumentDate
+        AND R.ReceiptDocumentDate <= D.DocumentDate
 
     LEFT JOIN CTE_FIFOAllocation F
         ON F.ReceiptLayerId = R.ReceiptLayerId
@@ -1673,7 +1674,7 @@ Set @SQLStr += ' )
           AND F.IssueDate < @FromDate
     ) PrevIssues
     WHERE @FromDate IS NOT NULL
-      AND R.ReceiptDate < @FromDate
+      AND R.ReceiptDocumentDate < @FromDate
     GROUP BY
         R.WarehouseId,
         R.ProductId,
@@ -1970,12 +1971,11 @@ Set @SQLStr += ' )
         W.Name_FA AS WarehouseName,
         FORMAT(B.MfgDate, ''yyyy/MM/dd'', ''fa-IR'') AS MfgDateDisplay,
         FORMAT(B.ExpDate, ''yyyy/MM/dd'', ''fa-IR'') AS ExpDateDisplay,
-        N'مقادیر مانده قبلی' AS DocumentDateDisplay,
+        N''مقادیر مانده قبلی'' AS DocumentDateDisplay,
         NULL AS OutboundDormancyDays,
         B.PreviousInventorySleepDays AS RemainingInventoryAgeDays,
         B.PreviousInventorySleepDays AS CombinedDormancyDays,
-        0 AS IsSummary,
-        B.MfgDate AS SortMfgDate
+        0 AS IsSummary
     FROM CTE_PreviousInventoryAging B
     LEFT JOIN Common.Products P ON P.Id = B.ProductId
     LEFT JOIN Common.Warehouses W ON W.Id = B.WarehouseId
