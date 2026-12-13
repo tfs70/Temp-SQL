@@ -1119,7 +1119,13 @@ Set @SQLStr += ' )
                 DocumentDate
         ) AS ReceiptLayerId,
 
-		SourceDate AS ReceiptDate,
+		CASE
+            WHEN @CarryForwardActualAge = 0
+                 AND @FromDate IS NOT NULL
+                 AND DocumentDate < @FromDate
+                THEN @FromDate
+            ELSE SourceDate
+        END AS ReceiptDate,
         DocumentDate AS ReceiptDocumentDate,
 
         WarehouseId,
@@ -1233,7 +1239,7 @@ Set @SQLStr += ' )
                 R.ExpDate,
                 R.MfgDate
             ORDER BY
-                R.ReceiptDate,
+                R.ReceiptDocumentDate,
                 R.ReceiptLayerId
             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
         ) AS ReceiptRangeEnd
