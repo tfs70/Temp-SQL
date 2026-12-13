@@ -27,6 +27,7 @@ SET NOCOUNT ON
 Declare 
 		@SQLStr nvarchar(max),
 		@HistoricalSQLStr nvarchar(max),
+		@HistoricalKeysSQLStr nvarchar(max),
 		@ltr nvarchar(2) = nchar(13)+nchar(10),
 		@FieldLangName Nvarchar(100) = (select dbo.ReturnFieldName (@Lang));
 
@@ -877,22 +878,17 @@ Set @SQLStr = @ltr + '
  
 Set @SQLStr += ' )'
 
--- Build the report keyset from the selected period only.
-IF OBJECT_ID('tempdb..#InventoryAgingReportKeys') IS NOT NULL
-    DROP TABLE #InventoryAgingReportKeys;
-
-IF OBJECT_ID('tempdb..#HistoricalInventoryTransactions') IS NOT NULL
-    DROP TABLE #HistoricalInventoryTransactions;
-
-SET @HistoricalSQLStr = @SQLStr + '
+-- Prepare both temporary sources in the same dynamic batch as the report.
+-- Local temp tables created by a nested dynamic batch would go out of scope;
+-- therefore these statements are prepended to the final report batch.
+SET @HistoricalKeysSQLStr = @SQLStr + '
 SELECT DISTINCT
     WarehouseId, ProductId, BatchNo, EndUserFee, ExpDate, MfgDate
 INTO #InventoryAgingReportKeys
 FROM CTE_InInventoryTransactions;';
-EXEC sys.sp_executesql @HistoricalSQLStr;
 
--- Reuse the same transaction source and filters, but remove only the
--- lower date boundary. The upper boundary and all report filters remain.
+-- Reuse the source query and filters, removing only the lower date boundary.
+-- The upper date boundary and all non-date filters are preserved.
 SET @HistoricalSQLStr = REPLACE
 (
     @SQLStr,
@@ -920,7 +916,10 @@ INNER JOIN #InventoryAgingReportKeys K
     AND (K.ExpDate = H.ExpDate OR (K.ExpDate IS NULL AND H.ExpDate IS NULL))
     AND (K.MfgDate = H.MfgDate OR (K.MfgDate IS NULL AND H.MfgDate IS NULL));';
 
-EXEC sys.sp_executesql @HistoricalSQLStr;
+SET @SQLStr =
+    'IF OBJECT_ID(''tempdb..#InventoryAgingReportKeys'') IS NOT NULL DROP TABLE #InventoryAgingReportKeys;
+     IF OBJECT_ID(''tempdb..#HistoricalInventoryTransactions'') IS NOT NULL DROP TABLE #HistoricalInventoryTransactions;
+     ' + @HistoricalKeysSQLStr + @HistoricalSQLStr + @SQLStr;
 
 Set @SQLStr += '
 
