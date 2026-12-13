@@ -20,11 +20,13 @@ CREATE OR ALTER PROCEDURE [dbo].[InventoryAgingReport]
 			@Order varchar(60) = null,
 			@Lang char(2) = 'FA',
 			@WithPaging bit = null,
-			@Search nvarchar(100) = null
+			@Search nvarchar(100) = null,
+			@CarryForwardActualAge bit = 0
 As
 SET NOCOUNT ON
 Declare 
 		@SQLStr nvarchar(max),
+		@HistoricalSQLStr nvarchar(max),
 		@ltr nvarchar(2) = nchar(13)+nchar(10),
 		@FieldLangName Nvarchar(100) = (select dbo.ReturnFieldName (@Lang));
 
@@ -873,7 +875,54 @@ Set @SQLStr = @ltr + '
 
 	SET @SQLStr += ' GROUP BY DocumentDate, GiverWarehouseId, ProductId, BatchNo, EndUserFee, ExpDate,MfgDate ' + @Ltr;
  
-Set @SQLStr += ' )
+Set @SQLStr += ' )'
+
+-- Build the report keyset from the selected period only.
+IF OBJECT_ID('tempdb..#InventoryAgingReportKeys') IS NOT NULL
+    DROP TABLE #InventoryAgingReportKeys;
+
+IF OBJECT_ID('tempdb..#HistoricalInventoryTransactions') IS NOT NULL
+    DROP TABLE #HistoricalInventoryTransactions;
+
+SET @HistoricalSQLStr = @SQLStr + '
+SELECT DISTINCT
+    WarehouseId, ProductId, BatchNo, EndUserFee, ExpDate, MfgDate
+INTO #InventoryAgingReportKeys
+FROM CTE_InInventoryTransactions;';
+EXEC sys.sp_executesql @HistoricalSQLStr;
+
+-- Reuse the same transaction source and filters, but remove only the
+-- lower date boundary. The upper boundary and all report filters remain.
+SET @HistoricalSQLStr = REPLACE
+(
+    @SQLStr,
+    'CTE_InInventoryTransactions',
+    'CTE_HistoricalRaw'
+);
+
+IF @FromDate IS NOT NULL
+    SET @HistoricalSQLStr = REPLACE
+    (
+        @HistoricalSQLStr,
+        ' >= ''' + CONVERT(varchar(10), @FromDate, 120) + '''',
+        ''
+    );
+
+SET @HistoricalSQLStr += '
+SELECT H.*
+INTO #HistoricalInventoryTransactions
+FROM CTE_HistoricalRaw H
+INNER JOIN #InventoryAgingReportKeys K
+    ON K.WarehouseId = H.WarehouseId
+    AND K.ProductId = H.ProductId
+    AND ISNULL(K.BatchNo, '''') = ISNULL(H.BatchNo, '''')
+    AND K.EndUserFee = H.EndUserFee
+    AND K.ExpDate = H.ExpDate
+    AND K.MfgDate = H.MfgDate;';
+
+EXEC sys.sp_executesql @HistoricalSQLStr;
+
+Set @SQLStr += '
 
 , CTE_InventoryLedger AS
 (
@@ -918,6 +967,42 @@ Set @SQLStr += ' )
 
 
 Set @SQLStr += ' )
+
+, CTE_HistoricalInventoryLedger AS
+(
+    SELECT
+        DocumentDate,
+        SourceDate,
+        WarehouseId,
+        ProductId,
+        BatchNo,
+        EndUserFee,
+        ExpDate,
+        MfgDate,
+        OpeningTotalAmount,
+        TransfredReceiptTotalAmount,
+        ReceiptTotalAmount,
+        SaleReturnReceiptTotalAmount,
+        SaleReturnTotalAmount,
+        PositiveAdjustmentTotalAmount,
+        SaleTotalAmount,
+        PurchaseReturnTotalAmount,
+        NegativeAdjustmentTotalAmount,
+        TransfredTransferenceTotalAmount,
+        WasteDisposalTotalAmount,
+        ISNULL(OpeningTotalAmount, 0)
+            + ISNULL(TransfredReceiptTotalAmount, 0)
+            + ISNULL(ReceiptTotalAmount, 0)
+            + ISNULL(SaleReturnReceiptTotalAmount, 0)
+            + ISNULL(SaleReturnTotalAmount, 0)
+            + ISNULL(PositiveAdjustmentTotalAmount, 0) AS ReceiptQty,
+        ISNULL(SaleTotalAmount, 0)
+            + ISNULL(PurchaseReturnTotalAmount, 0)
+            + ISNULL(NegativeAdjustmentTotalAmount, 0)
+            + ISNULL(TransfredTransferenceTotalAmount, 0)
+            + ISNULL(WasteDisposalTotalAmount, 0) AS IssueQty
+    FROM #HistoricalInventoryTransactions
+)
 
 , CTE_DailyMovementBase AS
 (
@@ -1059,7 +1144,7 @@ Set @SQLStr += ' )
             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
         ) AS ReceiptRunningQty
 
-    FROM CTE_InventoryLedger
+    FROM CTE_HistoricalInventoryLedger
     WHERE ReceiptQty > 0 
 	
 	' + @Ltr;
@@ -1109,7 +1194,7 @@ Set @SQLStr += ' )
             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
         ) AS IssueRunningQty
 
-    FROM CTE_InventoryLedger
+    FROM CTE_HistoricalInventoryLedger
     WHERE IssueQty > 0  
 	
 	' + @Ltr;
@@ -1240,6 +1325,7 @@ Set @SQLStr += ' )
         AND R.MfgDate = I.MfgDate
         AND R.ReceiptRangeStart <= I.IssueRangeEnd
         AND R.ReceiptRangeEnd >= I.IssueRangeStart
+        AND R.ReceiptDate <= I.IssueDate
 		
 		' + @Ltr;
 
@@ -1283,6 +1369,8 @@ Set @SQLStr +=	' )
     FROM CTE_FIFOAllocation
 
     WHERE AllocatedQty > 0
+      AND (@FromDate IS NULL OR IssueDate >= @FromDate)
+      AND (@ToDate IS NULL OR IssueDate <= @ToDate)
 
     GROUP BY
         IssueDate,
@@ -1537,80 +1625,64 @@ Set @SQLStr += ' )
 , CTE_PreviousInventoryAging AS
 (
     SELECT
-        D.DocumentDate,
-        D.WarehouseId,
-        D.ProductId,
-        D.BatchNo,
-        D.EndUserFee,
-        D.ExpDate,
-        D.MfgDate,
-
+        R.WarehouseId,
+        R.ProductId,
+        R.BatchNo,
+        R.EndUserFee,
+        R.ExpDate,
+        R.MfgDate,
         CAST
         (
-            SUM
-            (
-                R.ReceiptQty
-                - ISNULL(PrevIssues.AllocatedQty, 0)
-            )
+            SUM(R.ReceiptQty - ISNULL(PrevIssues.AllocatedQty, 0))
             AS DECIMAL(18, 2)
         ) AS PreviousInventory,
-
         CAST
         (
             SUM
             (
-                (
-                    R.ReceiptQty
-                    - ISNULL(PrevIssues.AllocatedQty, 0)
-                )
-                * DATEDIFF(DAY, R.ReceiptDate, D.DocumentDate)
+                (R.ReceiptQty - ISNULL(PrevIssues.AllocatedQty, 0))
+                * DATEDIFF
+                  (
+                      DAY,
+                      CASE
+                          WHEN @CarryForwardActualAge = 1 THEN R.ReceiptDate
+                          ELSE @FromDate
+                      END,
+                      @FromDate
+                  )
             )
             / NULLIF
               (
-                  SUM
-                  (
-                      R.ReceiptQty
-                      - ISNULL(PrevIssues.AllocatedQty, 0)
-                  ),
+                  SUM(R.ReceiptQty - ISNULL(PrevIssues.AllocatedQty, 0)),
                   0
               )
             AS DECIMAL(18, 2)
         ) AS PreviousInventorySleepDays
-
-    FROM CTE_DailyMovement D
-
-    INNER JOIN CTE_ReceiptRanges R
-        ON R.WarehouseId = D.WarehouseId
-        AND R.ProductId = D.ProductId
-        AND ISNULL(R.BatchNo, '''') = ISNULL(D.BatchNo, '''')
-        AND R.EndUserFee = D.EndUserFee
-        AND R.ExpDate = D.ExpDate
-        AND R.MfgDate = D.MfgDate
-        AND R.ReceiptDate <= D.PreviousDocumentDate
-
+    FROM CTE_ReceiptRanges R
     OUTER APPLY
     (
-        SELECT
-            SUM(F.AllocatedQty) AS AllocatedQty
+        SELECT SUM(F.AllocatedQty) AS AllocatedQty
         FROM CTE_FIFOAllocation F
         WHERE F.ReceiptLayerId = R.ReceiptLayerId
-          AND F.IssueDate <= D.PreviousDocumentDate
+          AND F.WarehouseId = R.WarehouseId
+          AND F.ProductId = R.ProductId
+          AND ISNULL(F.BatchNo, '''') = ISNULL(R.BatchNo, '''')
+          AND F.EndUserFee = R.EndUserFee
+          AND F.ExpDate = R.ExpDate
+          AND F.MfgDate = R.MfgDate
+          AND F.IssueDate < @FromDate
     ) PrevIssues
-
-    WHERE D.PreviousInventory > 0
-
+    WHERE @FromDate IS NOT NULL
+      AND R.ReceiptDate < @FromDate
     GROUP BY
-        D.DocumentDate,
-        D.WarehouseId,
-        D.ProductId,
-        D.BatchNo,
-        D.EndUserFee,
-        D.ExpDate,
-        D.MfgDate ' + @Ltr;
-
-
-Set @SQLStr +=	' )
-
+        R.WarehouseId,
+        R.ProductId,
+        R.BatchNo,
+        R.EndUserFee,
+        R.ExpDate,
+        R.MfgDate
+    HAVING SUM(R.ReceiptQty - ISNULL(PrevIssues.AllocatedQty, 0)) > 0
+)
 
 , CTE_RemainingReceiptLayers AS
 (
@@ -1864,6 +1936,50 @@ Set @SQLStr +=	' )
 
 Set @SQLStr += ' )
 
+, CTE_DetailPreviousBalance AS
+(
+    SELECT
+        0 AS AGG,
+        B.WarehouseId,
+        B.ProductId,
+        B.EndUserFee,
+        B.ExpDate,
+        B.MfgDate,
+        B.MfgDate AS SortMfgDate,
+        B.BatchNo,
+        NULL AS MaxDormancyDays,
+        @FromDate AS DocumentDate,
+        0 AS SumOpeningTotalAmount,
+        0 AS SumTransfredReceiptTotalAmount,
+        0 AS SumReceiptTotalAmount,
+        0 AS SumSaleReturnReceiptTotalAmount,
+        0 AS SumSaleReturnTotalAmount,
+        0 AS SumPositiveAdjustmentTotalAmount,
+        0 AS SumSaleTotalAmount,
+        0 AS SumPurchaseReturnTotalAmount,
+        0 AS SumNegativeAdjustmentTotalAmount,
+        0 AS SumTransfredTransferenceTotalAmount,
+        0 AS SumWasteDisposalTotalAmount,
+        0 AS AllReceipt,
+        0 AS AllTransference,
+        B.PreviousInventory AS PreviousDaysBalance,
+        B.PreviousInventory AS Remaind,
+        P.Code AS ProductCode,
+        P.Name_FA AS ProductName,
+        W.Code AS WarehouseCode,
+        W.Name_FA AS WarehouseName,
+        FORMAT(B.MfgDate, ''yyyy/MM/dd'', ''fa-IR'') AS MfgDateDisplay,
+        FORMAT(B.ExpDate, ''yyyy/MM/dd'', ''fa-IR'') AS ExpDateDisplay,
+        N'مقادیر مانده قبلی' AS DocumentDateDisplay,
+        NULL AS OutboundDormancyDays,
+        B.PreviousInventorySleepDays AS RemainingInventoryAgeDays,
+        B.PreviousInventorySleepDays AS CombinedDormancyDays,
+        0 AS IsSummary,
+        B.MfgDate AS SortMfgDate
+    FROM CTE_PreviousInventoryAging B
+    LEFT JOIN Common.Products P ON P.Id = B.ProductId
+    LEFT JOIN Common.Warehouses W ON W.Id = B.WarehouseId
+)
 
 , CTE_DetailAgingAverage AS
 (
@@ -2094,6 +2210,47 @@ Set @SQLStr += ' )
         BatchNo,
         MaxDormancyDays,
         DocumentDate,
+        SumOpeningTotalAmount,
+        SumTransfredReceiptTotalAmount,
+        SumReceiptTotalAmount,
+        SumSaleReturnReceiptTotalAmount,
+        SumSaleReturnTotalAmount,
+        SumPositiveAdjustmentTotalAmount,
+        SumSaleTotalAmount,
+        SumPurchaseReturnTotalAmount,
+        SumNegativeAdjustmentTotalAmount,
+        SumTransfredTransferenceTotalAmount,
+        SumWasteDisposalTotalAmount,
+        AllReceipt,
+        AllTransference,
+        PreviousDaysBalance,
+        Remaind,
+        ProductCode,
+        ProductName,
+        WarehouseCode,
+        WarehouseName,
+        OutboundDormancyDays,
+        RemainingInventoryAgeDays,
+        CombinedDormancyDays,
+        MfgDateDisplay,
+        ExpDateDisplay,
+        DocumentDateDisplay,
+        IsSummary,
+        SortMfgDate
+    FROM CTE_DetailPreviousBalance
+
+    UNION ALL
+
+    SELECT
+        AGG,
+        WarehouseId,
+        ProductId,
+        EndUserFee,
+        ExpDate,
+        MfgDate,
+        BatchNo,
+        MaxDormancyDays,
+        DocumentDate,
 
         SumOpeningTotalAmount,
         SumTransfredReceiptTotalAmount,
@@ -2197,7 +2354,9 @@ If (@WithPaging IS NOT NULL AND @WithPaging = 1)
 --SELECT @SQLStr;
 
 EXECUTE sp_executesql @SQLStr
-        ,N'@ToDate DATE',
-        @ToDate = @ToDate;
+        ,N'@ToDate DATE, @FromDate DATE, @CarryForwardActualAge BIT',
+        @ToDate = @ToDate,
+        @FromDate = @FromDate,
+        @CarryForwardActualAge = @CarryForwardActualAge;
 GO
 --************************** InventoryAgingReport **************************
